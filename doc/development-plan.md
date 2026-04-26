@@ -6,61 +6,119 @@
 
 ## Assumptions
 - Primary target devices are Android phones.
-- Initial release focuses on stopwatch and interval timing core flows.
+- Initial release focuses on session timing with training/rest blocks.
 - UI direction is inspired by `mokups/ui-sample.jpg` and can evolve.
 
-## Phase 0: Foundation (Current)
-- Project scaffold with Expo + React Native + TypeScript.
-- Android-first build scripts and EAS profiles.
-- Baseline technical and functional documentation.
+## Execution Plan
 
-## Phase 1: Product Definition
-- Finalize MVP feature list and acceptance criteria.
-- Define timer domain model (stopwatch, intervals, rounds, rest).
-- Confirm navigation and core screen map.
-- Produce first functional specification baseline for MVP.
+## Phase 0: Foundation (Done)
+- Expo + React Native + TypeScript scaffold.
+- Android emulator launch workflow.
+- Baseline project documentation.
 
-## Phase 2: Core Timer Engine
-- Implement robust timer state machine for:
-- start/pause/resume/reset
-- foreground/background behavior
-- lap/split support (if in MVP)
-- Add unit tests for timer logic and edge cases.
+## Phase 1: Core Session Engine
+- Build session state machine (`idle`, `training`, `rest`, `ended`).
+- Implement block tracking with timestamps and durations.
+- Implement pause/resume transitions that create rest/training blocks correctly.
+- Add timer continuity for app background/foreground.
 
-## Phase 3: Main UI and UX
-- Implement stopwatch main screen aligned with target visual style.
-- Build interval setup and run screens.
-- Add haptics/sound cues (optional per MVP scope).
-- Validate accessibility basics (contrast, touch targets, labels).
+## Phase 2: Main Timer UX
+- Implement main screen actions:
+- `Start Session`, `Pause`, `Resume`, `End Session`.
+- Render session total timer and current block timer.
+- Implement default rest badges:
+- `30s`, `45s`, `60s`, `90s`, `120s`.
+- Start rest countdown on `Pause` using selected badge.
+- Trigger notification/sound when rest countdown reaches zero.
 
-## Phase 4: Persistence and History
-- Persist settings and routines locally.
-- Store session results and basic history view.
-- Define migration strategy for local data model changes.
+## Phase 3: Naming and Session Details
+- Implement session detail screen with ordered blocks.
+- Allow user to edit training block names.
+- Add direct access button from main screen to block naming/detail screen.
 
-## Phase 5: Quality and Release Readiness
-- Add integration and smoke test checks for critical flows.
-- Run performance and battery sanity checks.
-- Prepare Android signing, versioning, and release notes.
-- Build Play Store listing assets and publish checklist.
+## Phase 4: Settings and Persistence
+- Implement options screen to configure the five rest badges.
+- Persist settings locally.
+- Persist completed sessions locally.
+- Implement history list and history detail view.
 
-## Phase 6: Android Launch
-- Internal test release.
-- Closed test rollout.
-- Production rollout with monitoring plan.
+## Phase 5: Stabilization and Android Release Prep
+- Unit tests for state machine and timer math.
+- Smoke tests for critical flows.
+- Performance and battery sanity pass.
+- Internal Android build for validation.
 
-## Future Phase: iOS Enablement
-- Activate iOS build pipeline and signing.
-- Resolve platform-specific behavior gaps.
-- Prepare App Store submission assets and process.
+## Prioritized Backlog (MVP)
 
-## Deliverables by Phase
-- Phase 1: MVP spec and acceptance criteria.
-- Phase 2: Tested timer engine module.
-- Phase 3: Production-ready main flows UI.
-- Phase 4: Local persistence and history.
-- Phase 5: Release package and QA evidence.
-- Phase 6: Published Android version.
+## P0 Stories
+- `TT-001` Start and end session.
+- Acceptance:
+- User can start a new session from idle.
+- User can end an active session.
+- Session is stored only after ending.
+
+- `TT-002` Session total includes rest and training.
+- Acceptance:
+- Total session timer runs across training and rest.
+- Total equals sum of all session blocks.
+
+- `TT-003` Pause creates rest block, resume creates training block.
+- Acceptance:
+- Pressing pause closes training block and opens rest block.
+- Pressing resume closes rest block and opens training block.
+
+- `TT-004` Rest badges default and selection.
+- Acceptance:
+- App shows `30s`, `45s`, `60s`, `90s`, `120s`.
+- User can select one badge as active target.
+
+- `TT-005` Rest countdown + end alert.
+- Acceptance:
+- On pause, countdown starts with selected badge duration.
+- On zero, app emits visible/audible alert.
+- User can continue and real rest time keeps counting.
+
+- `TT-006` Save session with blocks.
+- Acceptance:
+- Stored session contains ordered blocks with type/duration.
+- Rest blocks are marked as rest.
+- Training blocks are marked as training.
+
+## P1 Stories
+- `TT-007` Name training blocks.
+- Acceptance:
+- User can edit training block names in session detail view.
+- Names are persisted with session data.
+
+- `TT-008` Access button to training naming flow.
+- Acceptance:
+- Main screen includes a button to open session detail/naming view.
+
+- `TT-009` Configure rest badges in options.
+- Acceptance:
+- User can change all five preset values.
+- New values persist and are used in next rests.
+
+- `TT-010` Session history.
+- Acceptance:
+- User can see list of completed sessions.
+- User can open a session and inspect blocks.
+
+## P2 Stories
+- `TT-011` Background/foreground robustness.
+- Acceptance:
+- Timer remains consistent after app pause/resume.
+
+- `TT-012` Basic analytics summary per session.
+- Acceptance:
+- Session detail shows total training and total rest durations.
+
+## Definition of Done (Feature Level)
+- Functional behavior matches acceptance criteria.
+- Technical documentation updated in `/doc/technical-app-documentation.md`.
+- Functional documentation updated in `/doc/functional-specification.md`.
+- Manual Android verification completed on phone emulator.
+- No blocking runtime errors in app startup logs.
 
 ## Tracking and Update Rule
 - This plan must be updated before starting any task that changes scope, priorities, or delivery order.

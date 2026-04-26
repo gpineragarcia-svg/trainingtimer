@@ -10,6 +10,10 @@
 - Work execution must follow the approved plan.
 - If scope changes, the plan must be updated before continuing implementation.
 
+## Android Launch Policy
+- When the user asks to launch the app, always compile and launch it on the Android emulator in phone format.
+- Prefer the configured phone AVD (`Medium_Phone_API_36.1`) unless the user requests another device.
+
 ## Mandatory Documentation for Every Code Change
 - Every code change must include updated technical documentation under `/doc`.
 - This technical documentation must be useful for understanding how the app is built and how it works internally.
