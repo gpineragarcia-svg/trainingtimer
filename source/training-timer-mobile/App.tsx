@@ -1,38 +1,19 @@
-import { StatusBar } from "expo-status-bar";
+import { StatusBar as ExpoStatusBar } from "expo-status-bar";
 import { useEffect, useRef, useState } from "react";
 import {
   Pressable,
   SafeAreaView,
+  StatusBar,
   StyleSheet,
   Text,
   View
 } from "react-native";
+import { resolveLocaleFromSystem, t } from "./src/i18n/translations";
 
 const ACCENT = "#FF5C2A";
 const DIAL_SIZE = 300;
 const DIAL_CENTER = DIAL_SIZE / 2;
 const REST_BADGES = [30, 45, 60, 90, 120];
-
-const SECOND_MARKERS = Array.from({ length: 60 }, (_, second) => {
-  const angleDeg = second * 6;
-  const angleRad = ((angleDeg - 90) * Math.PI) / 180;
-  const isMajor = second % 5 === 0;
-  const outerRadius = 142;
-  const innerRadius = isMajor ? 118 : 128;
-  const markerLength = outerRadius - innerRadius;
-  const markerRadius = innerRadius + markerLength / 2;
-  const x = DIAL_CENTER + Math.cos(angleRad) * markerRadius;
-  const y = DIAL_CENTER + Math.sin(angleRad) * markerRadius;
-
-  return {
-    second,
-    x,
-    y,
-    rotation: angleDeg + 90,
-    isMajor,
-    markerLength
-  };
-});
 
 const SECOND_LABELS = Array.from({ length: 12 }, (_, index) => {
   const value = index * 5;
@@ -61,23 +42,51 @@ function formatElapsed(ms: number) {
   };
 }
 
+function formatCompact(ms: number) {
+  const minutes = Math.floor(ms / 60000);
+  const seconds = Math.floor((ms % 60000) / 1000);
+  const milliseconds = ms % 1000;
+  return `${minutes.toString().padStart(2, "0")}:${seconds
+    .toString()
+    .padStart(2, "0")}.${milliseconds.toString().padStart(3, "0")}`;
+}
+
 export default function App() {
+  const locale = resolveLocaleFromSystem();
   const [isRunning, setIsRunning] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
-  const [selectedRestSeconds, setSelectedRestSeconds] = useState(60);
+  const [selectedRestSeconds, setSelectedRestSeconds] = useState<number | null>(60);
+  const [lapMarks, setLapMarks] = useState<number[]>([]);
+  const [restElapsedMs, setRestElapsedMs] = useState(0);
+  const [restMode, setRestMode] = useState<"none" | "manual" | "auto">("none");
+
   const startedAtRef = useRef<number | null>(null);
   const snapshotMsRef = useRef(0);
+  const restStartedAtRef = useRef<number | null>(null);
 
-  const toggleRunning = () => {
-    setIsRunning((prev) => {
-      if (prev) {
-        snapshotMsRef.current = elapsedMs;
-        startedAtRef.current = null;
-        return false;
-      }
-      startedAtRef.current = Date.now();
-      return true;
-    });
+  const resumeTraining = () => {
+    startedAtRef.current = Date.now();
+    restStartedAtRef.current = null;
+    setRestElapsedMs(0);
+    setRestMode("none");
+    setIsRunning(true);
+  };
+
+  const pauseForRest = () => {
+    snapshotMsRef.current = elapsedMs;
+    startedAtRef.current = null;
+    restStartedAtRef.current = Date.now();
+    setRestElapsedMs(0);
+    setRestMode(selectedRestSeconds === null ? "manual" : "auto");
+    setIsRunning(false);
+  };
+
+  const handleCenterAction = () => {
+    if (isRunning) {
+      pauseForRest();
+      return;
+    }
+    resumeTraining();
   };
 
   useEffect(() => {
@@ -98,27 +107,71 @@ export default function App() {
     };
   }, [isRunning]);
 
+  useEffect(() => {
+    let intervalId: ReturnType<typeof setInterval> | null = null;
+    const isRestRunning = restMode !== "none" && elapsedMs > 0;
+    const isAutoRest = restMode === "auto";
+    const restTargetMs = (selectedRestSeconds ?? 0) * 1000;
+
+    if (isRestRunning) {
+      if (!restStartedAtRef.current) {
+        restStartedAtRef.current = Date.now();
+      }
+
+      intervalId = setInterval(() => {
+        const startedAt = restStartedAtRef.current ?? Date.now();
+        const newElapsed = Date.now() - startedAt;
+        setRestElapsedMs(newElapsed);
+
+        if (isAutoRest && restTargetMs > 0 && newElapsed >= restTargetMs) {
+          resumeTraining();
+        }
+      }, 16);
+    } else {
+      restStartedAtRef.current = null;
+    }
+
+    return () => {
+      if (intervalId) {
+        clearInterval(intervalId);
+      }
+    };
+  }, [restMode, elapsedMs, selectedRestSeconds]);
+
   const time = formatElapsed(elapsedMs);
   const handRotation = ((elapsedMs % 60000) / 60000) * 360;
+  const restTimeText = formatCompact(restElapsedMs);
+  const isAutoResting = restMode === "auto" && !isRunning;
+
+  const completedLapDurations = lapMarks.map((mark, index) =>
+    index === 0 ? mark : mark - lapMarks[index - 1]
+  );
+  const lastLapText =
+    completedLapDurations.length > 0
+      ? formatCompact(completedLapDurations[completedLapDurations.length - 1])
+      : "00:00.000";
+  const currentLapText = formatCompact(
+    elapsedMs - (lapMarks[lapMarks.length - 1] ?? 0)
+  );
 
   return (
     <SafeAreaView style={styles.screen}>
-      <StatusBar style="light" />
+      <ExpoStatusBar style="light" />
 
       <View style={styles.headerRow}>
-        <Text style={styles.headerText}>Stopwatch</Text>
+        <Text style={styles.headerText}>{t("appTitle", locale)}</Text>
         <View style={styles.headerActions}>
           <Pressable
-            accessibilityLabel="Nueva sesion"
+            accessibilityLabel={t("history", locale)}
             style={styles.headerActionButton}
           >
-            <Text style={styles.iconGlyph}>＋</Text>
+            <Text style={styles.iconGlyph}>{"\u25F7"}</Text>
           </Pressable>
           <Pressable
-            accessibilityLabel="Historico"
+            accessibilityLabel={t("newSession", locale)}
             style={styles.headerActionButton}
           >
-            <Text style={styles.iconGlyph}>◷</Text>
+            <Text style={styles.iconGlyph}>{"\uFF0B"}</Text>
           </Pressable>
         </View>
       </View>
@@ -129,69 +182,88 @@ export default function App() {
         <Text style={styles.timeMs}>.{time.milliseconds}</Text>
       </View>
 
-      <View style={styles.subTimeRow}>
-        <Text style={styles.subTime}>00:00.000</Text>
-        <Text style={styles.subTime}>00:00.000</Text>
+      <View style={styles.restCounterRow}>
+        <Text style={styles.restCounterText}>{restTimeText}</Text>
       </View>
 
-      <View style={styles.restBadgesRow}>
-        {REST_BADGES.map((seconds) => {
-          const isSelected = seconds === selectedRestSeconds;
-          return (
-            <Pressable
-              key={seconds}
-              onPress={() => setSelectedRestSeconds(seconds)}
-              style={[
-                styles.restBadge,
-                isSelected && styles.restBadgeSelected
-              ]}
-            >
-              <Text
+      <View style={styles.restPanel}>
+        <View style={styles.restPanelHeader}>
+          <Text style={styles.restPanelIcon}>{"\u23F1"}</Text>
+          <Text style={styles.restPanelTitle}>{t("rest", locale)}</Text>
+        </View>
+        <View style={styles.restBadgesRow}>
+          {REST_BADGES.map((seconds) => {
+            const isSelected = seconds === selectedRestSeconds;
+            return (
+              <Pressable
+                key={seconds}
+                onPress={() =>
+                  setSelectedRestSeconds((prev) =>
+                    prev === seconds ? null : seconds
+                  )
+                }
                 style={[
-                  styles.restBadgeText,
-                  isSelected && styles.restBadgeTextSelected
+                  styles.restBadge,
+                  isSelected && styles.restBadgeSelected
                 ]}
               >
-                {seconds}s
-              </Text>
-            </Pressable>
-          );
-        })}
+                <Text
+                  style={[
+                    styles.restBadgeText,
+                    isSelected && styles.restBadgeTextSelected
+                  ]}
+                >
+                  {seconds}s
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      <View style={styles.lapsRow}>
+        <View style={styles.lapCard}>
+          <Text style={styles.lapLabel}>{t("last", locale)}</Text>
+          <Text style={styles.lapValue}>{lastLapText}</Text>
+        </View>
+        <View style={styles.lapCard}>
+          <Text style={styles.lapLabel}>{t("current", locale)}</Text>
+          <Text style={styles.lapValue}>{currentLapText}</Text>
+        </View>
       </View>
 
       <View style={styles.dialWrap}>
         <View style={styles.outerDial}>
-          {SECOND_MARKERS.map((marker) => (
-            <View
-              key={marker.second}
-              style={[
-                styles.tickMark,
-                marker.isMajor ? styles.tickMajor : styles.tickMinor,
-                {
-                  left: marker.x - (marker.isMajor ? 1.5 : 0.75),
-                  top: marker.y - marker.markerLength / 2,
-                  height: marker.markerLength,
-                  transform: [{ rotate: `${marker.rotation}deg` }]
-                }
-              ]}
-            />
-          ))}
+          {SECOND_LABELS.map((label) => {
+            const labelWidth = label.isQuarter ? 40 : 28;
+            const labelHeight = label.isQuarter ? 24 : 20;
+            const xBias = -2;
+            const yBias = -1;
 
-          {SECOND_LABELS.map((label) => (
-            <Text
-              key={label.value}
-              style={[
-                styles.secondLabel,
-                label.isQuarter && styles.secondLabelQuarter,
-                {
-                  left: label.x - 14,
-                  top: label.y - 10
-                }
-              ]}
-            >
-              {label.value}
-            </Text>
-          ))}
+            return (
+              <View
+                key={label.value}
+                style={[
+                  styles.secondLabelSlot,
+                  {
+                    width: labelWidth,
+                    height: labelHeight,
+                    left: label.x - labelWidth / 2 + xBias,
+                    top: label.y - labelHeight / 2 + yBias
+                  }
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.secondLabel,
+                    label.isQuarter && styles.secondLabelQuarter
+                  ]}
+                >
+                  {label.value}
+                </Text>
+              </View>
+            );
+          })}
 
           <View
             pointerEvents="none"
@@ -203,31 +275,53 @@ export default function App() {
             <View style={styles.hand} />
           </View>
 
-          <View style={styles.innerDial}>
+          {!isAutoResting && (
             <Pressable
-              onPress={toggleRunning}
+              onPress={handleCenterAction}
               style={styles.playButton}
             >
-              <Text style={styles.playButtonText}>
-                {isRunning ? "PAUSE" : "PLAY"}
-              </Text>
+              {isRunning ? (
+                <View style={styles.pauseIconWrap}>
+                  <View style={styles.pauseBar} />
+                  <View style={styles.pauseBar} />
+                </View>
+              ) : (
+                <Text style={styles.playButtonIcon}>{"\u25B6"}</Text>
+              )}
             </Pressable>
-          </View>
+          )}
         </View>
       </View>
 
       <View style={styles.actionsRow}>
         <Pressable
-          accessibilityLabel="Reset"
+          accessibilityLabel={t("markLap", locale)}
           onPress={() => {
-            setIsRunning(false);
-            setElapsedMs(0);
-            snapshotMsRef.current = 0;
-            startedAtRef.current = null;
+            if (!isRunning) {
+              return;
+            }
+            setLapMarks((prev) => [...prev, elapsedMs]);
           }}
           style={styles.secondaryButton}
         >
-          <Text style={styles.iconGlyph}>↺</Text>
+          <Text style={styles.iconGlyph}>{"\u2691"}</Text>
+        </Pressable>
+
+        <Pressable
+          accessibilityLabel={t("reset", locale)}
+          onPress={() => {
+            setIsRunning(false);
+            setElapsedMs(0);
+            setLapMarks([]);
+            setRestElapsedMs(0);
+            setRestMode("none");
+            snapshotMsRef.current = 0;
+            startedAtRef.current = null;
+            restStartedAtRef.current = null;
+          }}
+          style={styles.secondaryButton}
+        >
+          <Text style={styles.iconGlyph}>{"\u21BA"}</Text>
         </Pressable>
       </View>
     </SafeAreaView>
@@ -239,7 +333,7 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "#191310",
     paddingHorizontal: 20,
-    paddingTop: 12
+    paddingTop: (StatusBar.currentHeight ?? 0) + 10
   },
   headerRow: {
     flexDirection: "row",
@@ -294,17 +388,43 @@ const styles = StyleSheet.create({
     fontSize: 48,
     marginBottom: 12
   },
-  subTimeRow: {
+  restCounterRow: {
     marginTop: 4,
-    flexDirection: "row",
-    justifyContent: "space-evenly"
+    alignItems: "center"
   },
-  subTime: {
-    color: "#5E5957",
-    fontSize: 24
+  restCounterText: {
+    color: "#8B837E",
+    fontSize: 28,
+    fontWeight: "500"
+  },
+  restPanel: {
+    marginTop: 16,
+    paddingHorizontal: 10,
+    paddingTop: 10,
+    paddingBottom: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: "#3A302A",
+    backgroundColor: "#201815"
+  },
+  restPanelHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    marginBottom: 10
+  },
+  restPanelIcon: {
+    color: "#9D948E",
+    fontSize: 12
+  },
+  restPanelTitle: {
+    color: "#9D948E",
+    fontSize: 11,
+    letterSpacing: 1.1,
+    fontWeight: "700"
   },
   restBadgesRow: {
-    marginTop: 18,
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center"
@@ -331,6 +451,34 @@ const styles = StyleSheet.create({
   restBadgeTextSelected: {
     color: "#FFD24A"
   },
+  lapsRow: {
+    marginTop: 18,
+    flexDirection: "row",
+    justifyContent: "space-evenly",
+    alignItems: "center",
+    gap: 10
+  },
+  lapCard: {
+    minWidth: 148,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#3A302B",
+    backgroundColor: "#221A16",
+    alignItems: "center"
+  },
+  lapLabel: {
+    color: "#7A726D",
+    fontSize: 11,
+    letterSpacing: 0.8,
+    fontWeight: "700"
+  },
+  lapValue: {
+    marginTop: 2,
+    color: "#B7AEA9",
+    fontSize: 22,
+    fontWeight: "500"
+  },
   dialWrap: {
     flex: 1,
     alignItems: "center",
@@ -351,25 +499,19 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 8 },
     elevation: 10
   },
-  tickMark: {
+  secondLabelSlot: {
     position: "absolute",
-    borderRadius: 2
-  },
-  tickMajor: {
-    width: 3,
-    backgroundColor: "#9A9694"
-  },
-  tickMinor: {
-    width: 1.5,
-    backgroundColor: "#4C4642"
+    alignItems: "center",
+    justifyContent: "center"
   },
   secondLabel: {
-    position: "absolute",
-    width: 28,
     textAlign: "center",
     color: "#B3AEAA",
     fontSize: 13,
-    fontWeight: "500"
+    fontWeight: "500",
+    includeFontPadding: false,
+    textAlignVertical: "center",
+    fontFamily: "monospace"
   },
   secondLabelQuarter: {
     color: "#FFD24A",
@@ -382,20 +524,11 @@ const styles = StyleSheet.create({
   hand: {
     position: "absolute",
     left: DIAL_CENTER - 1.5,
-    top: 44,
+    top: 8,
     width: 3,
-    height: DIAL_CENTER - 44,
+    height: DIAL_CENTER - 8,
     borderRadius: 2,
     backgroundColor: ACCENT
-  },
-  innerDial: {
-    width: 220,
-    height: 220,
-    borderRadius: 110,
-    borderWidth: 2,
-    borderColor: "#332722",
-    alignItems: "center",
-    justifyContent: "center"
   },
   playButton: {
     width: 120,
@@ -407,15 +540,32 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: "#3C2C26"
   },
-  playButtonText: {
+  playButtonIcon: {
     color: "#E5E3E2",
-    fontSize: 18,
+    fontSize: 34,
     fontWeight: "700",
-    letterSpacing: 1
+    lineHeight: 34
+  },
+  pauseIconWrap: {
+    width: 30,
+    height: 30,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6
+  },
+  pauseBar: {
+    width: 6,
+    height: 24,
+    borderRadius: 2,
+    backgroundColor: "#E5E3E2"
   },
   actionsRow: {
     paddingBottom: 24,
-    alignItems: "center"
+    flexDirection: "row",
+    justifyContent: "center",
+    alignItems: "center",
+    gap: 10
   },
   secondaryButton: {
     width: 56,

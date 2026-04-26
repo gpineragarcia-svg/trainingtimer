@@ -19,6 +19,7 @@
 ## Phase 1: Core Session Engine
 - Build session state machine (`idle`, `training`, `rest`, `ended`).
 - Implement block tracking with timestamps and durations.
+- Implement lap mark tracking with absolute timestamp and lap delta.
 - Implement pause/resume transitions that create rest/training blocks correctly.
 - Add timer continuity for app background/foreground.
 
@@ -83,6 +84,7 @@
 - Stored session contains ordered blocks with type/duration.
 - Rest blocks are marked as rest.
 - Training blocks are marked as training.
+- Stored session contains lap marks with absolute timestamp and lap duration.
 
 ## P1 Stories
 - `TT-007` Name training blocks.
@@ -102,7 +104,7 @@
 - `TT-010` Session history.
 - Acceptance:
 - User can see list of completed sessions.
-- User can open a session and inspect blocks.
+- User can open a session and inspect blocks and lap marks.
 
 ## P2 Stories
 - `TT-011` Background/foreground robustness.
