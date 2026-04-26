@@ -49,6 +49,12 @@
 - Performance and battery sanity pass.
 - Internal Android build for validation.
 
+## Phase 6: Post-MVP Device Integrations (Future)
+- Add Android home-screen widget to display current timer state.
+- Add widget controls to start/pause/resume session and mark lap.
+- Add wearable notification flow so rest-end alerts can be mirrored to smartwatch.
+- Ensure widget and wearable alerts stay in sync with in-app timer state.
+
 ## Prioritized Backlog (MVP)
 
 ## P0 Stories
@@ -114,6 +120,19 @@
 - `TT-012` Basic analytics summary per session.
 - Acceptance:
 - Session detail shows total training and total rest durations.
+
+## P3 Stories (Future)
+- `TT-013` Android timer widget.
+- Acceptance:
+- User can add widget to Android home screen.
+- Widget shows live session status (running/rest/paused) and main elapsed time.
+- Widget actions can control session (`Start/Pause/Resume`) and trigger lap mark.
+
+- `TT-014` Rest-end notification to smartwatch.
+- Acceptance:
+- When rest finishes, app emits Android notification suitable for wearable relay.
+- User receives the rest-end alert on paired smartwatch when available.
+- Notification behavior is configurable in settings (enabled/disabled).
 
 ## Definition of Done (Feature Level)
 - Functional behavior matches acceptance criteria.

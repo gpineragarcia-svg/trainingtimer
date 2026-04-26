@@ -30,7 +30,6 @@ This document explains how the application is implemented from a technical persp
 - `/build/launch-android-phone.ps1` (compile + launch on phone emulator)
 
 ## Data Model
-- Not implemented yet.
 - Initial stopwatch state model:
 - `isRunning: boolean`
 - `elapsedMs: number`
@@ -39,6 +38,13 @@ This document explains how the application is implemented from a technical persp
 - `selectedRestSeconds: number | null` (nullable selection)
 - `restMode: "none" | "manual" | "auto"`
 - Internal refs for start timestamp and elapsed snapshot.
+- Current local persistence (SQLite):
+- `sessions` table:
+- `id`, `name`, `started_at_ms`, `ended_at_ms`, `total_duration_ms`
+- `session_laps` table:
+- `id`, `session_id`, `lap_index`, `lap_mark_ms`
+- `session_blocks` table:
+- `id`, `session_id`, `block_index`, `block_type`, `started_at_ms`, `ended_at_ms`, `duration_ms`
 - Target session persistence model includes:
 - Session metadata (`start`, `end`, `totalDuration`)
 - Ordered blocks (`training`/`rest`)
@@ -98,3 +104,26 @@ This document explains how the application is implemented from a technical persp
 - 2026-04-26: Added i18n resource layer with English-named keys and translation catalogs for `en` and `es`.
 - 2026-04-26: Wired main screen labels/accessibility strings to i18n translations (default locale: `es`).
 - 2026-04-26: Changed locale bootstrap to system language resolution with fallback to English when unsupported.
+- 2026-04-26: In auto-rest mode, kept the central dial button ring visible while hiding only the play/pause icon.
+- 2026-04-26: Added auto-rest visual progress in the dial inner circle (green fill based on remaining rest time).
+- 2026-04-26: Auto-rest now updates its remaining-time progress when the selected badge duration changes mid-rest.
+- 2026-04-26: If all badges are deselected during auto-rest, flow switches to manual rest and shows `Play`; reselecting a badge does not auto-resume until user presses `Play`.
+- 2026-04-26: Added timer reconciliation on app lifecycle resume (`AppState` => `active`) so elapsed time catches up after background/minimize.
+- 2026-04-26: Added runtime in-memory timer state restoration so timer state survives leaving/returning to timer screen within the same app runtime.
+- 2026-04-26: Auto-rest completion now accounts for delayed wake-up by carrying over post-rest overrun into session elapsed time.
+- 2026-04-26: Added `New Session` header action flow with confirmation alert (`Save` / `Don't save`) and immediate session restart in both branches.
+- 2026-04-26: Added runtime in-memory session capture for saved sessions (`id`, `name`, `startedAt`, `endedAt`, `totalDuration`, `lapMarks`) pending history-screen integration.
+- 2026-04-26: Added i18n keys for new-session confirmation dialog in English and Spanish catalogs.
+- 2026-04-26: Session `name` now uses the exact training-start timestamp (first `Play`/run start) formatted as `YYYY-MM-DD HH:mm:ss`.
+- 2026-04-26: Added in-app screen routing state (`timer`/`history`) and wired header `History` action to open history screen.
+- 2026-04-26: Implemented history screen list using runtime saved sessions sorted by session start date (newest first).
+- 2026-04-26: Added i18n keys for history screen labels (`back`, empty-state, total time, lap count).
+- 2026-04-26: Updated `New Session` alert to include `Cancel` option; cancel keeps current session state untouched.
+- 2026-04-26: New-session reset now leaves timer stopped (`Play` required to start).
+- 2026-04-26: Added `expo-sqlite` dependency and local SQLite storage module at `src/storage/sessionsDb.ts`.
+- 2026-04-26: Implemented session persistence in SQLite (`sessions` + `session_laps`) and history loading from database on app startup.
+- 2026-04-26: Added `react-native-svg` dependency for graphics rendering in session analytics views.
+- 2026-04-26: Implemented history detail route (`historyDetail`) and session-card navigation from history list.
+- 2026-04-26: Added pie chart rendering for session detail using lap-derived segments (`Lap 1..N` + `Final block`).
+- 2026-04-26: Added runtime tracking of session blocks (`training`/`rest`) and persisted them to SQLite (`session_blocks`).
+- 2026-04-26: Updated history detail pie chart to render training/rest distribution and added training-between-rests summary list.
