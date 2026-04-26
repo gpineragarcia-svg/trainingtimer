@@ -44,7 +44,18 @@ This document explains how the application is implemented from a technical persp
 - `session_laps` table:
 - `id`, `session_id`, `lap_index`, `lap_mark_ms`
 - `session_blocks` table:
-- `id`, `session_id`, `block_index`, `block_type`, `started_at_ms`, `ended_at_ms`, `duration_ms`
+- `id`, `session_id`, `block_index`, `block_type`, `block_name`, `started_at_ms`, `ended_at_ms`, `duration_ms`
+- `app_settings` table:
+- `setting_key`, `setting_value`
+- Session persistence strategy:
+- A session identity is created on first `Play` (`session-{startedAtMs}`) and reused for upserts.
+- Persistence is event-driven (not frame-driven): first `Play`, enter rest, exit rest, lap mark, reset.
+- `Reset` is guarded by confirmation and performs full-session reset.
+- Confirmed reset removes the current persisted session snapshot (if present) and reinitializes runtime timer/session state.
+- Rest badge preference persistence:
+- Key `selected_rest_seconds` stores the latest rest badge selection.
+- Values: positive integer seconds, or `none` when no badge is selected.
+- Preference is loaded at app startup and applied to the timer screen state.
 - Target session persistence model includes:
 - Session metadata (`start`, `end`, `totalDuration`)
 - Ordered blocks (`training`/`rest`)
@@ -127,3 +138,31 @@ This document explains how the application is implemented from a technical persp
 - 2026-04-26: Added pie chart rendering for session detail using lap-derived segments (`Lap 1..N` + `Final block`).
 - 2026-04-26: Added runtime tracking of session blocks (`training`/`rest`) and persisted them to SQLite (`session_blocks`).
 - 2026-04-26: Updated history detail pie chart to render training/rest distribution and added training-between-rests summary list.
+- 2026-04-26: Replaced auto-rest inner-circle fill with a dedicated rest hand that starts at rest-start dial angle and rotates until rest completion, then disappears.
+- 2026-04-26: Added auto-rest dial color transition: dial switches to sky-blue at rest start, and a sweep sector tied to rest-hand progress restores the original dial color behind the hand.
+- 2026-04-26: Refined auto-rest dial sweep alignment so blue/original boundary tracks the rest hand precisely, including completion edge cases.
+- 2026-04-26: Updated auto-rest sweep rendering so the dial border is also swept (sky-blue at rest start, restored to base border color as the rest hand advances).
+- 2026-04-26: During rest state, dial numeric labels are hidden; during auto-rest, central dial control displays remaining rest time (`MM:SS`).
+- 2026-04-26: Updated total/rest counter formatting to include hours from 60 minutes onward with `h` suffix (`hhh:mm:ss.mmm`), while keeping `mm:ss.mmm` under 1 hour.
+- 2026-04-26: Added hard timer cap at `999h:59:59.999`; on cap reach, session transitions out of rest, counters stop, and center resume control is hidden/disabled.
+- 2026-04-26: Changed session persistence to event-driven autosave with stable per-session id upserts.
+- 2026-04-26: Changed reset logic to clear only current training period while preserving completed session blocks.
+- 2026-04-26: Simplified `New Session` confirmation flow to a direct yes/no prompt that starts a new session on confirm.
+- 2026-04-26: Added current-session name display under the rest timer (uses training start timestamp; shows non-started placeholder before first `Play`).
+- 2026-04-26: Updated non-started session placeholder to `Entrenamiento no comenzado` (`es`) and `Training not started` (`en`).
+- 2026-04-26: Added SQLite-backed persistence for rest badge selection via `app_settings.selected_rest_seconds`.
+- 2026-04-26: Updated lap button rendering to be conditional (`isRunning`) so it is only shown when lap marking is actionable.
+- 2026-04-26: Changed reset behavior to full-session reset with confirmation dialog and persisted-session deletion for current session id.
+- 2026-04-26: Updated Spanish reset confirmation message copy to "Esto reiniciara toda la sesion de entrenamiento, ¿Qiueres continuar?".
+- 2026-04-26: Corrected Spanish reset confirmation message to "Esto reiniciará toda la sesión de entrenamiento, ¿Quieres continuar?".
+- 2026-04-26: Added swipe-left deletion for history cards using `Swipeable` (`react-native-gesture-handler`) with confirmation and SQLite delete.
+- 2026-04-26: Fixed Android build/runtime compatibility for swipe-to-delete by aligning `react-native-gesture-handler` to Expo SDK 53 compatible version (`2.24.0`) and using `Swipeable` subpath import.
+- 2026-04-26: Ensured gesture-handler initialization executes on real app startup by importing `react-native-gesture-handler` at the top of `App.tsx` (project uses `expo/AppEntry`).
+- 2026-04-26: Updated history/session-detail title rendering to derive session name from `startedAtMs` with local-time formatter, avoiding stale UTC-formatted persisted names.
+- 2026-04-26: Updated session-name formatter to render with explicit timezone `Europe/Madrid` via `Intl.DateTimeFormat`, avoiding UTC display when emulator timezone is UTC.
+- 2026-04-26: Fixed a session-block persistence race by updating `sessionBlocksRef` synchronously when closing blocks, ensuring rest-end saves include the just-closed rest block.
+- 2026-04-26: Updated `New Session` confirm flow (`Yes`) to call `persistCurrentSession()` before `beginNewSession()`.
+- 2026-04-26: Added icon-only end-session button beside current session name; ending closes active block, persists session, and sets non-resumable ended state (`isSessionEnded`).
+- 2026-04-26: Added SQLite schema migration for `session_blocks.block_name` and wired save/load of training block names.
+- 2026-04-26: Replaced session-detail pie chart UI with a chronological horizontal timeline bar and added block-level training-name editing persistence from detail view.
+- 2026-04-26: Added lap mark rendering under the first training block in session detail.

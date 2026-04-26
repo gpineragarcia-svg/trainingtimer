@@ -1,3 +1,4 @@
+import "react-native-gesture-handler";
 import { StatusBar as ExpoStatusBar } from "expo-status-bar";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -9,22 +10,36 @@ import {
   StatusBar,
   StyleSheet,
   Text,
+  TextInput,
   View
 } from "react-native";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
+import Swipeable from "react-native-gesture-handler/Swipeable";
 import Svg, { Circle, Path } from "react-native-svg";
 import { resolveLocaleFromSystem, t } from "./src/i18n/translations";
 import {
+  deleteSession,
   initializeSessionsStorage,
   listSessions,
+  loadSelectedRestSeconds,
+  saveSelectedRestSeconds,
   saveSession,
   type PersistedSession,
   type PersistedSessionBlock
 } from "./src/storage/sessionsDb";
 
 const ACCENT = "#FF5C2A";
+const DIAL_BASE_COLOR = "#221916";
+const DIAL_REST_COLOR = "#8EDBFF";
+const DIAL_BORDER_WIDTH = 3;
+const DIAL_BORDER_COLOR = "#2D221E";
+const REST_SWEEP_LEAD_DEG = 1.0;
+const REST_SWEEP_MAX_DEG = 359.8;
 const DIAL_SIZE = 300;
 const DIAL_CENTER = DIAL_SIZE / 2;
 const REST_BADGES = [30, 45, 60, 90, 120];
+const MAX_TIMER_MS = 3_599_999_999; // 999h:59m:59s:999ms
+const SESSION_TIME_ZONE = "Europe/Madrid";
 type RestMode = "none" | "manual" | "auto";
 type AppScreen = "timer" | "history" | "historyDetail";
 
@@ -39,7 +54,10 @@ type RuntimeTimerState = {
   startedAtMs: number | null;
   restStartedAtMs: number | null;
   currentSessionStartedAtMs: number | null;
+  currentSessionId: string | null;
   sessionBlocks: PersistedSessionBlock[];
+  isMaxTimeReached: boolean;
+  isSessionEnded: boolean;
   activeBlock:
     | {
         type: "training" | "rest";
@@ -59,7 +77,10 @@ const RUNTIME_TIMER_STATE: RuntimeTimerState = {
   startedAtMs: null,
   restStartedAtMs: null,
   currentSessionStartedAtMs: null,
+  currentSessionId: null,
   sessionBlocks: [],
+  isMaxTimeReached: false,
+  isSessionEnded: false,
   activeBlock: null
 };
 
@@ -79,11 +100,15 @@ const SECOND_LABELS = Array.from({ length: 12 }, (_, index) => {
   };
 });
 
-function formatElapsed(ms: number) {
-  const minutes = Math.floor(ms / 60000);
-  const seconds = Math.floor((ms % 60000) / 1000);
-  const milliseconds = ms % 1000;
+function splitDuration(ms: number) {
+  const totalMs = Math.max(0, ms);
+  const hours = Math.floor(totalMs / 3600000);
+  const minutes = Math.floor((totalMs % 3600000) / 60000);
+  const seconds = Math.floor((totalMs % 60000) / 1000);
+  const milliseconds = totalMs % 1000;
   return {
+    hasHours: hours > 0,
+    hours: hours.toString().padStart(2, "0"),
     minutes: minutes.toString().padStart(2, "0"),
     seconds: seconds.toString().padStart(2, "0"),
     milliseconds: milliseconds.toString().padStart(3, "0")
@@ -91,22 +116,42 @@ function formatElapsed(ms: number) {
 }
 
 function formatCompact(ms: number) {
-  const minutes = Math.floor(ms / 60000);
-  const seconds = Math.floor((ms % 60000) / 1000);
-  const milliseconds = ms % 1000;
+  const time = splitDuration(ms);
+  if (time.hasHours) {
+    return `${time.hours}h:${time.minutes}:${time.seconds}.${time.milliseconds}`;
+  }
+  return `${time.minutes}:${time.seconds}.${time.milliseconds}`;
+}
+
+function formatMinutesSeconds(ms: number) {
+  const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
   return `${minutes.toString().padStart(2, "0")}:${seconds
     .toString()
-    .padStart(2, "0")}.${milliseconds.toString().padStart(3, "0")}`;
+    .padStart(2, "0")}`;
 }
 
 function formatSessionName(startedAtMs: number) {
   const date = new Date(startedAtMs);
-  const year = date.getFullYear();
-  const month = `${date.getMonth() + 1}`.padStart(2, "0");
-  const day = `${date.getDate()}`.padStart(2, "0");
-  const hours = `${date.getHours()}`.padStart(2, "0");
-  const minutes = `${date.getMinutes()}`.padStart(2, "0");
-  const seconds = `${date.getSeconds()}`.padStart(2, "0");
+  const parts = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: SESSION_TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false
+  }).formatToParts(date);
+  const getPart = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((part) => part.type === type)?.value ?? "00";
+  const year = getPart("year");
+  const month = getPart("month");
+  const day = getPart("day");
+  const hours = getPart("hour");
+  const minutes = getPart("minute");
+  const seconds = getPart("second");
   return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
 }
 
@@ -142,6 +187,29 @@ function buildPieSlicePath(
   ].join(" ");
 }
 
+function buildArcPath(
+  centerX: number,
+  centerY: number,
+  radius: number,
+  startAngleDeg: number,
+  endAngleDeg: number
+) {
+  const startPoint = polarToCartesian(centerX, centerY, radius, startAngleDeg);
+  const endPoint = polarToCartesian(centerX, centerY, radius, endAngleDeg);
+  const largeArcFlag = endAngleDeg - startAngleDeg > 180 ? 1 : 0;
+  return `M ${startPoint.x} ${startPoint.y} A ${radius} ${radius} 0 ${largeArcFlag} 1 ${endPoint.x} ${endPoint.y}`;
+}
+
+function buildRadialLinePath(
+  centerX: number,
+  centerY: number,
+  radius: number,
+  angleDeg: number
+) {
+  const endPoint = polarToCartesian(centerX, centerY, radius, angleDeg);
+  return `M ${centerX} ${centerY} L ${endPoint.x} ${endPoint.y}`;
+}
+
 export default function App() {
   const locale = resolveLocaleFromSystem();
   const [activeScreen, setActiveScreen] = useState<AppScreen>("timer");
@@ -158,19 +226,38 @@ export default function App() {
   const [savedSessions, setSavedSessions] = useState<PersistedSession[]>([]);
   const [selectedHistorySession, setSelectedHistorySession] =
     useState<PersistedSession | null>(null);
+  const [trainingNameDrafts, setTrainingNameDrafts] = useState<
+    Record<string, string>
+  >({});
   const [sessionBlocks, setSessionBlocks] = useState<PersistedSessionBlock[]>([
     ...RUNTIME_TIMER_STATE.sessionBlocks
   ]);
+  const [isMaxTimeReached, setIsMaxTimeReached] = useState(
+    RUNTIME_TIMER_STATE.isMaxTimeReached
+  );
+  const [isSessionEnded, setIsSessionEnded] = useState(
+    RUNTIME_TIMER_STATE.isSessionEnded
+  );
   const [currentSessionStartedAtMs, setCurrentSessionStartedAtMs] = useState<
     number | null
   >(RUNTIME_TIMER_STATE.currentSessionStartedAtMs);
+  const [currentSessionId, setCurrentSessionId] = useState<string | null>(
+    RUNTIME_TIMER_STATE.currentSessionId
+  );
 
   const startedAtRef = useRef<number | null>(RUNTIME_TIMER_STATE.startedAtMs);
   const snapshotMsRef = useRef(RUNTIME_TIMER_STATE.snapshotMs);
   const restStartedAtRef = useRef<number | null>(RUNTIME_TIMER_STATE.restStartedAtMs);
+  const currentSessionStartedAtRef = useRef<number | null>(
+    RUNTIME_TIMER_STATE.currentSessionStartedAtMs
+  );
+  const currentSessionIdRef = useRef<string | null>(RUNTIME_TIMER_STATE.currentSessionId);
+  const restStartHandRotationRef = useRef(0);
+  const autoRestProgressRef = useRef(0);
   const activeBlockRef = useRef<RuntimeTimerState["activeBlock"]>(
     RUNTIME_TIMER_STATE.activeBlock
   );
+  const lapMarksRef = useRef<number[]>([...RUNTIME_TIMER_STATE.lapMarks]);
   const sessionBlocksRef = useRef<PersistedSessionBlock[]>([
     ...RUNTIME_TIMER_STATE.sessionBlocks
   ]);
@@ -187,11 +274,9 @@ export default function App() {
     if (block.durationMs <= 0) {
       return;
     }
-    setSessionBlocks((previous) => {
-      const next = [...previous, block];
-      sessionBlocksRef.current = next;
-      return next;
-    });
+    const nextBlocks = [...sessionBlocksRef.current, block];
+    sessionBlocksRef.current = nextBlocks;
+    setSessionBlocks(nextBlocks);
   };
 
   const closeActiveBlock = (endedAtMs: number) => {
@@ -203,6 +288,7 @@ export default function App() {
     const durationMs = Math.max(0, endedAtMs - activeBlock.startedAtMs);
     appendSessionBlock({
       type: activeBlock.type,
+      name: null,
       startedAtMs: activeBlock.startedAtMs,
       endedAtMs,
       durationMs
@@ -225,6 +311,7 @@ export default function App() {
       if (durationMs > 0) {
         blocks.push({
           type: activeBlock.type,
+          name: null,
           startedAtMs: activeBlock.startedAtMs,
           endedAtMs: now,
           durationMs
@@ -234,61 +321,143 @@ export default function App() {
     return blocks;
   };
 
+  const upsertSavedSession = (session: PersistedSession) => {
+    setSavedSessions((previous) =>
+      [session, ...previous.filter((item) => item.id !== session.id)].sort(
+        (a, b) => b.startedAtMs - a.startedAtMs
+      )
+    );
+  };
+
+  const getOrCreateSessionIdentity = (now: number) => {
+    let startedAtMs = currentSessionStartedAtRef.current;
+    if (startedAtMs === null) {
+      startedAtMs = now;
+      currentSessionStartedAtRef.current = startedAtMs;
+      setCurrentSessionStartedAtMs(startedAtMs);
+    }
+
+    let sessionId = currentSessionIdRef.current;
+    if (sessionId === null) {
+      sessionId = `session-${startedAtMs}`;
+      currentSessionIdRef.current = sessionId;
+      setCurrentSessionId(sessionId);
+    }
+
+    return {
+      startedAtMs,
+      sessionId
+    };
+  };
+
+  const lockSessionAtMax = (maxElapsedMs: number, maxRestElapsedMs: number) => {
+    const now = Date.now();
+    closeActiveBlock(now);
+    snapshotMsRef.current = MAX_TIMER_MS;
+    startedAtRef.current = null;
+    restStartedAtRef.current = null;
+    activeBlockRef.current = null;
+    setElapsedMs(Math.min(MAX_TIMER_MS, maxElapsedMs));
+    setRestElapsedMs(Math.min(MAX_TIMER_MS, maxRestElapsedMs));
+    setRestMode("none");
+    setIsRunning(false);
+    setIsMaxTimeReached(true);
+  };
+
   const hasCurrentSessionData = (sessionElapsedMs: number) =>
     sessionElapsedMs > 0 ||
-    lapMarks.length > 0 ||
+    lapMarksRef.current.length > 0 ||
     sessionBlocksRef.current.length > 0 ||
     activeBlockRef.current !== null;
 
-  const saveCurrentSession = async () => {
-    const now = Date.now();
+  const buildSessionSnapshot = (now: number, allowEmpty: boolean) => {
+    const existingStartedAtMs = currentSessionStartedAtRef.current;
+    const existingSessionId = currentSessionIdRef.current;
+    if (!allowEmpty && (existingStartedAtMs === null || existingSessionId === null)) {
+      return null;
+    }
+
+    const { startedAtMs, sessionId } =
+      existingStartedAtMs !== null && existingSessionId !== null
+        ? {
+            startedAtMs: existingStartedAtMs,
+            sessionId: existingSessionId
+          }
+        : getOrCreateSessionIdentity(now);
+
     const blocks = buildBlocksForSave(now);
     const totalDurationMs = blocks.reduce(
       (sum, block) => sum + block.durationMs,
       0
     );
-    if (!hasCurrentSessionData(totalDurationMs)) {
-      return;
+    if (!allowEmpty && !hasCurrentSessionData(totalDurationMs)) {
+      return null;
     }
 
-    const startedAtMs =
-      currentSessionStartedAtMs ?? blocks[0]?.startedAtMs ?? now - totalDurationMs;
-    const nextSession: PersistedSession = {
-      id: `${now}`,
+    return {
+      id: sessionId,
       name: formatSessionName(startedAtMs),
       startedAtMs,
       endedAtMs: now,
       totalDurationMs,
-      lapMarks: [...lapMarks],
+      lapMarks: [...lapMarksRef.current],
       blocks
     };
+  };
+
+  const persistCurrentSession = async (allowEmpty = false) => {
+    const now = Date.now();
+    const nextSession = buildSessionSnapshot(now, allowEmpty);
+    if (!nextSession) {
+      return;
+    }
 
     await initializeSessionsStorage();
     await saveSession(nextSession);
-    setSavedSessions((previous) =>
-      [nextSession, ...previous].sort((a, b) => b.startedAtMs - a.startedAtMs)
-    );
+    upsertSavedSession(nextSession);
   };
 
   const beginNewSession = () => {
     snapshotMsRef.current = 0;
+    restStartHandRotationRef.current = 0;
     startedAtRef.current = null;
     restStartedAtRef.current = null;
     activeBlockRef.current = null;
+    currentSessionStartedAtRef.current = null;
+    currentSessionIdRef.current = null;
     sessionBlocksRef.current = [];
+    lapMarksRef.current = [];
     setIsRunning(false);
     setElapsedMs(0);
     setLapMarks([]);
     setSessionBlocks([]);
     setRestElapsedMs(0);
     setRestMode("none");
+    setIsMaxTimeReached(false);
+    setIsSessionEnded(false);
     setCurrentSessionStartedAtMs(null);
+    setCurrentSessionId(null);
+  };
+
+  const resetCurrentSession = async () => {
+    const currentSessionId = currentSessionIdRef.current;
+    if (currentSessionId) {
+      await initializeSessionsStorage();
+      await deleteSession(currentSessionId);
+      setSavedSessions((previous) =>
+        previous.filter((session) => session.id !== currentSessionId)
+      );
+    }
+    beginNewSession();
   };
 
   const resumeTraining = () => {
+    if (isMaxTimeReached || isSessionEnded) {
+      return;
+    }
     const now = Date.now();
     if (currentSessionStartedAtMs === null) {
-      setCurrentSessionStartedAtMs(now);
+      getOrCreateSessionIdentity(now);
     }
     closeActiveBlock(now);
     startActiveBlock("training", now);
@@ -297,24 +466,45 @@ export default function App() {
     setRestElapsedMs(0);
     setRestMode("none");
     setIsRunning(true);
+    void persistCurrentSession(currentSessionIdRef.current === null);
   };
 
   const pauseForRest = () => {
+    if (isMaxTimeReached) {
+      return;
+    }
     const now = Date.now();
+    const trainingStartedAt = startedAtRef.current ?? now;
+    const capturedElapsedMs = snapshotMsRef.current + (now - trainingStartedAt);
+    const capturedHandRotation = ((capturedElapsedMs % 60000) / 60000) * 360;
     closeActiveBlock(now);
     startActiveBlock("rest", now);
-    snapshotMsRef.current = elapsedMs;
+    snapshotMsRef.current = capturedElapsedMs;
+    restStartHandRotationRef.current = capturedHandRotation;
     startedAtRef.current = null;
     restStartedAtRef.current = now;
+    setElapsedMs(capturedElapsedMs);
+    if (capturedElapsedMs >= MAX_TIMER_MS) {
+      lockSessionAtMax(MAX_TIMER_MS, 0);
+      return;
+    }
     setRestElapsedMs(0);
     setRestMode(selectedRestSeconds === null ? "manual" : "auto");
     setIsRunning(false);
+    void persistCurrentSession();
   };
 
   const reconcileTimerState = (now: number) => {
+    if (isMaxTimeReached) {
+      return;
+    }
     if (isRunning) {
       const startedAt = startedAtRef.current ?? now;
       const nextElapsed = snapshotMsRef.current + (now - startedAt);
+      if (nextElapsed >= MAX_TIMER_MS) {
+        lockSessionAtMax(MAX_TIMER_MS, 0);
+        return;
+      }
       setElapsedMs(nextElapsed);
       return;
     }
@@ -326,6 +516,10 @@ export default function App() {
 
     const restStartedAt = restStartedAtRef.current ?? now;
     const nextRestElapsed = now - restStartedAt;
+    if (nextRestElapsed >= MAX_TIMER_MS) {
+      lockSessionAtMax(elapsedMs, MAX_TIMER_MS);
+      return;
+    }
     setRestElapsedMs(nextRestElapsed);
 
     if (restMode === "auto" && selectedRestSeconds !== null) {
@@ -339,19 +533,37 @@ export default function App() {
         startedAtRef.current = now;
         restStartedAtRef.current = null;
         setElapsedMs(resumedElapsed);
-        setRestElapsedMs(0);
         setRestMode("none");
         setIsRunning(true);
+        void persistCurrentSession();
       }
     }
   };
 
   const handleCenterAction = () => {
+    if (isMaxTimeReached || isSessionEnded) {
+      return;
+    }
     if (isRunning) {
       pauseForRest();
       return;
     }
     resumeTraining();
+  };
+
+  const persistSelectedRestPreference = async (nextSelection: number | null) => {
+    try {
+      await initializeSessionsStorage();
+      await saveSelectedRestSeconds(nextSelection);
+    } catch (error) {
+      console.error("Failed to save rest badge selection", error);
+    }
+  };
+
+  const handleRestBadgePress = (seconds: number) => {
+    const nextSelection = selectedRestSeconds === seconds ? null : seconds;
+    setSelectedRestSeconds(nextSelection);
+    void persistSelectedRestPreference(nextSelection);
   };
 
   const handleNewSessionPress = () => {
@@ -360,31 +572,131 @@ export default function App() {
       t("confirmNewSessionMessage", locale),
       [
         {
-          text: t("cancel", locale),
+          text: t("no", locale),
           style: "cancel"
         },
         {
-          text: t("discardSession", locale),
-          style: "destructive",
-          onPress: () => {
-            beginNewSession();
-          }
-        },
-        {
-          text: t("saveSession", locale),
+          text: t("yes", locale),
           onPress: () => {
             void (async () => {
               try {
-                await saveCurrentSession();
+                await persistCurrentSession();
                 beginNewSession();
               } catch (error) {
-                console.error("Failed to save session", error);
+                console.error("Failed to persist current session before new session", error);
               }
             })();
           }
         }
       ]
     );
+  };
+
+  const handleEndSessionPress = async () => {
+    if (isSessionEnded || currentSessionStartedAtMs === null) {
+      return;
+    }
+
+    const now = Date.now();
+    if (isRunning) {
+      const trainingStartedAt = startedAtRef.current ?? now;
+      const capturedElapsedMs = snapshotMsRef.current + (now - trainingStartedAt);
+      snapshotMsRef.current = Math.min(capturedElapsedMs, MAX_TIMER_MS);
+      setElapsedMs(Math.min(capturedElapsedMs, MAX_TIMER_MS));
+    }
+
+    if (!isRunning && restMode !== "none") {
+      const restStartedAt = restStartedAtRef.current ?? now;
+      const capturedRestElapsedMs = now - restStartedAt;
+      setRestElapsedMs(Math.min(capturedRestElapsedMs, MAX_TIMER_MS));
+    }
+
+    closeActiveBlock(now);
+    startedAtRef.current = null;
+    restStartedAtRef.current = null;
+    activeBlockRef.current = null;
+    setIsRunning(false);
+    setRestMode("none");
+
+    await persistCurrentSession();
+    setIsSessionEnded(true);
+  };
+
+  const handleDeleteSessionPress = (session: PersistedSession) => {
+    Alert.alert(
+      t("deleteSessionTitle", locale),
+      t("deleteSessionMessage", locale),
+      [
+        {
+          text: t("no", locale),
+          style: "cancel"
+        },
+        {
+          text: t("delete", locale),
+          style: "destructive",
+          onPress: () => {
+            void (async () => {
+              try {
+                await initializeSessionsStorage();
+                await deleteSession(session.id);
+                setSavedSessions((previous) =>
+                  previous.filter((item) => item.id !== session.id)
+                );
+                if (selectedHistorySession?.id === session.id) {
+                  setSelectedHistorySession(null);
+                }
+              } catch (error) {
+                console.error("Failed to delete session", error);
+              }
+            })();
+          }
+        }
+      ]
+    );
+  };
+
+  const handleSaveTrainingBlockName = async (
+    sessionId: string,
+    blockIndex: number,
+    blockName: string
+  ) => {
+    const targetSession =
+      selectedHistorySession?.id === sessionId
+        ? selectedHistorySession
+        : savedSessions.find((session) => session.id === sessionId);
+    if (!targetSession) {
+      return;
+    }
+
+    if (targetSession.blocks[blockIndex]?.type !== "training") {
+      return;
+    }
+
+    const normalizedName = blockName.trim();
+    const persistedName = normalizedName.length > 0 ? normalizedName : null;
+    const currentName = targetSession.blocks[blockIndex].name ?? null;
+    if (persistedName === currentName) {
+      return;
+    }
+
+    const updatedBlocks = targetSession.blocks.map((block, index) =>
+      index === blockIndex ? { ...block, name: persistedName } : block
+    );
+    const updatedSession: PersistedSession = {
+      ...targetSession,
+      blocks: updatedBlocks
+    };
+
+    await initializeSessionsStorage();
+    await saveSession(updatedSession);
+    setSavedSessions((previous) =>
+      previous.map((session) =>
+        session.id === updatedSession.id ? updatedSession : session
+      )
+    );
+    if (selectedHistorySession?.id === updatedSession.id) {
+      setSelectedHistorySession(updatedSession);
+    }
   };
 
   useEffect(() => {
@@ -394,8 +706,12 @@ export default function App() {
       try {
         await initializeSessionsStorage();
         const storedSessions = await listSessions();
+        const storedSelectedRestSeconds = await loadSelectedRestSeconds();
         if (isMounted) {
           setSavedSessions(storedSessions);
+          if (storedSelectedRestSeconds !== undefined) {
+            setSelectedRestSeconds(storedSelectedRestSeconds);
+          }
         }
       } catch (error) {
         console.error("Failed to initialize sessions storage", error);
@@ -421,20 +737,20 @@ export default function App() {
         clearInterval(intervalId);
       }
     };
-  }, [isRunning, restMode, selectedRestSeconds]);
+  }, [isRunning, restMode, selectedRestSeconds, isMaxTimeReached]);
 
   useEffect(() => {
     const isInRest = !isRunning && restMode !== "none";
     if (isInRest && restMode === "auto" && selectedRestSeconds === null) {
       setRestMode("manual");
     }
-  }, [isRunning, restMode, selectedRestSeconds]);
+  }, [isRunning, restMode, selectedRestSeconds, isMaxTimeReached]);
 
   useEffect(() => {
-    if (isRunning && currentSessionStartedAtMs === null) {
-      setCurrentSessionStartedAtMs(startedAtRef.current ?? Date.now());
+    if (isRunning && restMode === "none" && restElapsedMs !== 0) {
+      setRestElapsedMs(0);
     }
-  }, [isRunning, currentSessionStartedAtMs]);
+  }, [isRunning, restMode, restElapsedMs]);
 
   useEffect(() => {
     let intervalId: ReturnType<typeof setInterval> | null = null;
@@ -450,6 +766,10 @@ export default function App() {
       intervalId = setInterval(() => {
         const startedAt = restStartedAtRef.current ?? Date.now();
         const newElapsed = Date.now() - startedAt;
+        if (newElapsed >= MAX_TIMER_MS) {
+          lockSessionAtMax(elapsedMs, MAX_TIMER_MS);
+          return;
+        }
         setRestElapsedMs(newElapsed);
 
         if (isAutoRest && restTargetMs > 0 && newElapsed >= restTargetMs) {
@@ -462,9 +782,9 @@ export default function App() {
           startedAtRef.current = now;
           restStartedAtRef.current = null;
           setElapsedMs(resumedElapsed);
-          setRestElapsedMs(0);
           setRestMode("none");
           setIsRunning(true);
+          void persistCurrentSession();
         }
       }, 16);
     } else {
@@ -476,7 +796,7 @@ export default function App() {
         clearInterval(intervalId);
       }
     };
-  }, [restMode, elapsedMs, selectedRestSeconds]);
+  }, [restMode, elapsedMs, selectedRestSeconds, isMaxTimeReached]);
 
   useEffect(() => {
     reconcileTimerState(Date.now());
@@ -489,20 +809,26 @@ export default function App() {
     return () => {
       subscription.remove();
     };
-  }, [isRunning, restMode, selectedRestSeconds]);
+  }, [isRunning, restMode, selectedRestSeconds, isMaxTimeReached]);
 
   useEffect(() => {
     RUNTIME_TIMER_STATE.isRunning = isRunning;
     RUNTIME_TIMER_STATE.elapsedMs = elapsedMs;
     RUNTIME_TIMER_STATE.selectedRestSeconds = selectedRestSeconds;
     RUNTIME_TIMER_STATE.lapMarks = [...lapMarks];
+    lapMarksRef.current = [...lapMarks];
     RUNTIME_TIMER_STATE.restElapsedMs = restElapsedMs;
     RUNTIME_TIMER_STATE.restMode = restMode;
     RUNTIME_TIMER_STATE.snapshotMs = snapshotMsRef.current;
     RUNTIME_TIMER_STATE.startedAtMs = startedAtRef.current;
     RUNTIME_TIMER_STATE.restStartedAtMs = restStartedAtRef.current;
     RUNTIME_TIMER_STATE.currentSessionStartedAtMs = currentSessionStartedAtMs;
+    currentSessionStartedAtRef.current = currentSessionStartedAtMs;
+    RUNTIME_TIMER_STATE.currentSessionId = currentSessionId;
+    currentSessionIdRef.current = currentSessionId;
     RUNTIME_TIMER_STATE.sessionBlocks = [...sessionBlocksRef.current];
+    RUNTIME_TIMER_STATE.isMaxTimeReached = isMaxTimeReached;
+    RUNTIME_TIMER_STATE.isSessionEnded = isSessionEnded;
     RUNTIME_TIMER_STATE.activeBlock = activeBlockRef.current;
   }, [
     isRunning,
@@ -510,21 +836,59 @@ export default function App() {
     selectedRestSeconds,
     lapMarks,
     sessionBlocks,
+    isMaxTimeReached,
+    isSessionEnded,
     restElapsedMs,
     restMode,
-    currentSessionStartedAtMs
+    currentSessionStartedAtMs,
+    currentSessionId
   ]);
 
-  const time = formatElapsed(elapsedMs);
+  const time = splitDuration(elapsedMs);
   const handRotation = ((elapsedMs % 60000) / 60000) * 360;
   const restTimeText = formatCompact(restElapsedMs);
+  const currentSessionNameText =
+    currentSessionStartedAtMs === null
+      ? t("sessionNotStarted", locale)
+      : formatSessionName(currentSessionStartedAtMs);
+  const isResting = !isRunning && restMode !== "none";
   const isAutoResting = restMode === "auto" && !isRunning;
   const restTargetMs = (selectedRestSeconds ?? 0) * 1000;
+  const restStartHandRotation = restStartHandRotationRef.current;
   const autoRestRemainingRatio =
     isAutoResting && restTargetMs > 0
       ? Math.max(0, Math.min(1, (restTargetMs - restElapsedMs) / restTargetMs))
       : 0;
-  const autoRestFillHeight = 120 * autoRestRemainingRatio;
+  const autoRestProgressRatioRaw = 1 - autoRestRemainingRatio;
+  if (isAutoResting) {
+    autoRestProgressRef.current = Math.max(
+      autoRestProgressRef.current,
+      autoRestProgressRatioRaw
+    );
+  } else if (autoRestProgressRef.current !== 0) {
+    autoRestProgressRef.current = 0;
+  }
+  const autoRestProgressRatio = isAutoResting
+    ? autoRestProgressRef.current
+    : autoRestProgressRatioRaw;
+  const autoRestRemainingMs = Math.max(
+    0,
+    Math.round((1 - autoRestProgressRatio) * restTargetMs)
+  );
+  const autoRestRemainingText = formatMinutesSeconds(autoRestRemainingMs);
+  const restHandRotation = restStartHandRotation + autoRestProgressRatio * 360;
+  const restHandAngleSvg = -90 + restHandRotation;
+  const restSweepProgress = Math.max(0, Math.min(1, autoRestProgressRatio));
+  const restRevealStartAngle = -90 + restStartHandRotation;
+  const restLeadDeg =
+    restSweepProgress > 0 && restSweepProgress < 0.995 ? REST_SWEEP_LEAD_DEG : 0;
+  const restRevealSweepDeg = Math.min(
+    REST_SWEEP_MAX_DEG,
+    restSweepProgress * 360 + restLeadDeg
+  );
+  const restRevealEndAngle = restRevealStartAngle + restRevealSweepDeg;
+  const showCenterControl = !isAutoResting && !isMaxTimeReached && !isSessionEnded;
+  const canEndSession = currentSessionStartedAtMs !== null && !isSessionEnded;
 
   const completedLapDurations = lapMarks.map((mark, index) =>
     index === 0 ? mark : mark - lapMarks[index - 1]
@@ -538,49 +902,23 @@ export default function App() {
   );
 
   if (activeScreen === "historyDetail" && selectedHistorySession) {
-    const blocks = selectedHistorySession.blocks.filter(
-      (block) => block.durationMs > 0
-    );
+    const blocks = selectedHistorySession.blocks
+      .map((block, index) => ({
+        ...block,
+        index
+      }))
+      .filter((block) => block.durationMs > 0);
 
-    const pieSlices: Array<{
-      key: string;
-      label: string;
-      valueMs: number;
-      color: string;
-    }> = [];
-
+    const totalTimelineMs = blocks.reduce((sum, block) => sum + block.durationMs, 0);
+    const firstTrainingBlockIndex = blocks.find(
+      (block) => block.type === "training"
+    )?.index;
     let trainingIndex = 0;
     let restIndex = 0;
-    blocks.forEach((block, blockIndex) => {
-      if (block.type === "training") {
-        trainingIndex += 1;
-        pieSlices.push({
-          key: `training-${blockIndex}`,
-          label: `${t("trainingSegment", locale)} ${trainingIndex}`,
-          valueMs: block.durationMs,
-          color: trainingIndex % 2 === 0 ? "#FFA45B" : "#FF8C42"
-        });
-      } else {
-        restIndex += 1;
-        pieSlices.push({
-          key: `rest-${blockIndex}`,
-          label: `${t("restSegment", locale)} ${restIndex}`,
-          valueMs: block.durationMs,
-          color: restIndex % 2 === 0 ? "#57C785" : "#2FBF71"
-        });
-      }
-    });
-
-    const totalPieMs = pieSlices.reduce((sum, item) => sum + item.valueMs, 0);
-    const trainingBlocks = blocks.filter((block) => block.type === "training");
-    const pieSize = 220;
-    const pieRadius = 92;
-    const pieCenter = pieSize / 2;
-
-    let runningAngle = -90;
 
     return (
-      <SafeAreaView style={styles.screen}>
+      <GestureHandlerRootView style={styles.root}>
+        <SafeAreaView style={styles.screen}>
         <ExpoStatusBar style="light" />
 
         <View style={styles.historyHeaderRow}>
@@ -600,7 +938,9 @@ export default function App() {
           showsVerticalScrollIndicator={false}
         >
           <View style={styles.sessionCard}>
-            <Text style={styles.sessionName}>{selectedHistorySession.name}</Text>
+            <Text style={styles.sessionName}>
+              {formatSessionName(selectedHistorySession.startedAtMs)}
+            </Text>
             <Text style={styles.sessionMeta}>
               {t("totalTime", locale)}:{" "}
               {formatCompact(selectedHistorySession.totalDurationMs)}
@@ -611,73 +951,40 @@ export default function App() {
           </View>
 
           <View style={styles.chartCard}>
-            <Text style={styles.chartTitle}>{t("pieChartByBlocks", locale)}</Text>
+            <Text style={styles.chartTitle}>{t("timelineByBlocks", locale)}</Text>
 
-            {pieSlices.length === 0 || totalPieMs <= 0 ? (
+            {blocks.length === 0 || totalTimelineMs <= 0 ? (
               <Text style={styles.emptyHistoryText}>{t("noChartData", locale)}</Text>
             ) : (
-              <View style={styles.chartBlock}>
-                <Svg width={pieSize} height={pieSize}>
-                  {pieSlices.length === 1 ? (
-                    <Circle
-                      cx={pieCenter}
-                      cy={pieCenter}
-                      r={pieRadius}
-                      fill={pieSlices[0].color}
-                    />
-                  ) : (
-                    pieSlices.map((slice) => {
-                      const sweepAngle = (slice.valueMs / totalPieMs) * 360;
-                      const startAngle = runningAngle;
-                      const endAngle = runningAngle + sweepAngle;
-                      runningAngle = endAngle;
+              <View>
+                <View style={styles.timelineBarTrack}>
+                  {blocks.map((block) => {
+                    if (block.type === "training") {
+                      trainingIndex += 1;
+                    } else {
+                      restIndex += 1;
+                    }
+                    const color =
+                      block.type === "training"
+                        ? trainingIndex % 2 === 0
+                          ? "#FFA45B"
+                          : "#FF8C42"
+                        : restIndex % 2 === 0
+                          ? "#57C785"
+                          : "#2FBF71";
+                    const widthPercentage = (block.durationMs / totalTimelineMs) * 100;
 
-                      return (
-                        <Path
-                          key={slice.key}
-                          d={buildPieSlicePath(
-                            pieCenter,
-                            pieCenter,
-                            pieRadius,
-                            startAngle,
-                            endAngle
-                          )}
-                          fill={slice.color}
-                        />
-                      );
-                    })
-                  )}
-                  <Circle
-                    cx={pieCenter}
-                    cy={pieCenter}
-                    r={52}
-                    fill="#191310"
-                    stroke="#3A302B"
-                    strokeWidth={2}
-                  />
-                </Svg>
-
-                <View style={styles.legendList}>
-                  {pieSlices.map((slice) => {
-                    const percentage =
-                      totalPieMs > 0
-                        ? Math.round((slice.valueMs / totalPieMs) * 100)
-                        : 0;
                     return (
-                      <View key={`legend-${slice.key}`} style={styles.legendRow}>
-                        <View
-                          style={[
-                            styles.legendColorDot,
-                            { backgroundColor: slice.color }
-                          ]}
-                        />
-                        <View style={styles.legendTextWrap}>
-                          <Text style={styles.legendLabel}>{slice.label}</Text>
-                          <Text style={styles.legendValue}>
-                            {formatCompact(slice.valueMs)} ({percentage}%)
-                          </Text>
-                        </View>
-                      </View>
+                      <View
+                        key={`timeline-segment-${block.index}`}
+                        style={[
+                          styles.timelineSegment,
+                          {
+                            width: `${Math.max(widthPercentage, 1)}%`,
+                            backgroundColor: color
+                          }
+                        ]}
+                      />
                     );
                   })}
                 </View>
@@ -687,38 +994,112 @@ export default function App() {
 
           <View style={styles.chartCard}>
             <Text style={styles.chartTitle}>
-              {t("trainingBetweenRests", locale)}
+              {t("sessionBlocks", locale)}
             </Text>
-            {trainingBlocks.length === 0 ? (
+            {blocks.length === 0 ? (
               <Text style={styles.emptyHistoryText}>
                 {t("noTrainingBlocks", locale)}
               </Text>
             ) : (
-              <View style={styles.trainingSummaryList}>
-                {trainingBlocks.map((block, index) => (
-                  <View
-                    key={`training-summary-${index}`}
-                    style={styles.trainingSummaryRow}
-                  >
-                    <Text style={styles.trainingSummaryLabel}>
-                      {t("trainingSegment", locale)} {index + 1}
-                    </Text>
-                    <Text style={styles.trainingSummaryValue}>
-                      {formatCompact(block.durationMs)}
-                    </Text>
-                  </View>
-                ))}
+              <View style={styles.blocksList}>
+                {(() => {
+                  let trainingCounter = 0;
+                  let restCounter = 0;
+                  return blocks.map((block) => {
+                    if (block.type === "training") {
+                      trainingCounter += 1;
+                    } else {
+                      restCounter += 1;
+                    }
+                    const defaultTrainingLabel = `${t(
+                      "trainingSegment",
+                      locale
+                    )} ${trainingCounter}`;
+                    const blockLabel =
+                      block.type === "training"
+                        ? `${t("trainingSegment", locale)} ${trainingCounter}`
+                        : `${t("restSegment", locale)} ${restCounter}`;
+                    const draftKey = `${selectedHistorySession.id}-${block.index}`;
+                    const trainingName =
+                      trainingNameDrafts[draftKey] ??
+                      block.name ??
+                      defaultTrainingLabel;
+                    const isFirstTrainingBlock =
+                      block.type === "training" &&
+                      block.index === firstTrainingBlockIndex;
+
+                    return (
+                      <View
+                        key={`session-block-${block.index}`}
+                        style={styles.blockRowCard}
+                      >
+                        <Text style={styles.blockLabel}>{blockLabel}</Text>
+                        {block.type === "training" ? (
+                          <TextInput
+                            placeholder={t("trainingNamePlaceholder", locale)}
+                            placeholderTextColor="#7D746F"
+                            value={trainingName}
+                            onChangeText={(nextValue) =>
+                              setTrainingNameDrafts((previous) => ({
+                                ...previous,
+                                [draftKey]: nextValue
+                              }))
+                            }
+                            onEndEditing={(event) => {
+                              void handleSaveTrainingBlockName(
+                                selectedHistorySession.id,
+                                block.index,
+                                event.nativeEvent.text
+                              );
+                            }}
+                            style={styles.blockNameInput}
+                          />
+                        ) : (
+                          <Text style={styles.blockNameStatic}>
+                            {t("restSegment", locale)}
+                          </Text>
+                        )}
+                        <Text style={styles.blockDuration}>
+                          {formatCompact(block.durationMs)}
+                        </Text>
+                        {isFirstTrainingBlock &&
+                          selectedHistorySession.lapMarks.length > 0 && (
+                            <View style={styles.lapsInFirstBlockWrap}>
+                              {selectedHistorySession.lapMarks.map((mark, lapIndex) => {
+                                const lapDuration =
+                                  lapIndex === 0
+                                    ? mark
+                                    : mark -
+                                      selectedHistorySession.lapMarks[lapIndex - 1];
+                                return (
+                                  <Text
+                                    key={`first-block-lap-${lapIndex}`}
+                                    style={styles.lapInBlockText}
+                                  >
+                                    {t("lap", locale)} {lapIndex + 1}:{" "}
+                                    {formatCompact(lapDuration)}
+                                  </Text>
+                                );
+                              })}
+                            </View>
+                          )}
+                      </View>
+                    );
+                  });
+                })()}
               </View>
             )}
           </View>
         </ScrollView>
-      </SafeAreaView>
+        </SafeAreaView>
+      </GestureHandlerRootView>
     );
   }
 
   if (activeScreen === "history") {
     return (
-      <SafeAreaView style={styles.screen}>
+      <GestureHandlerRootView style={styles.root}>
+        <SafeAreaView style={styles.screen}>
         <ExpoStatusBar style="light" />
 
         <View style={styles.historyHeaderRow}>
@@ -743,31 +1124,50 @@ export default function App() {
             </View>
           ) : (
             savedSessions.map((session) => (
-              <Pressable
+              <Swipeable
                 key={session.id}
-                onPress={() => {
-                  setSelectedHistorySession(session);
-                  setActiveScreen("historyDetail");
-                }}
-                style={styles.sessionCard}
+                overshootRight={false}
+                renderRightActions={() => (
+                  <Pressable
+                    accessibilityLabel={t("delete", locale)}
+                    onPress={() => handleDeleteSessionPress(session)}
+                    style={styles.deleteSessionAction}
+                  >
+                    <Text style={styles.deleteSessionActionText}>
+                      {t("delete", locale)}
+                    </Text>
+                  </Pressable>
+                )}
               >
-                <Text style={styles.sessionName}>{session.name}</Text>
-                <Text style={styles.sessionMeta}>
-                  {t("totalTime", locale)}: {formatCompact(session.totalDurationMs)}
-                </Text>
-                <Text style={styles.sessionMeta}>
-                  {t("laps", locale)}: {session.lapMarks.length}
-                </Text>
-              </Pressable>
+                <Pressable
+                  onPress={() => {
+                    setSelectedHistorySession(session);
+                    setActiveScreen("historyDetail");
+                  }}
+                  style={styles.sessionCard}
+                >
+                  <Text style={styles.sessionName}>
+                    {formatSessionName(session.startedAtMs)}
+                  </Text>
+                  <Text style={styles.sessionMeta}>
+                    {t("totalTime", locale)}: {formatCompact(session.totalDurationMs)}
+                  </Text>
+                  <Text style={styles.sessionMeta}>
+                    {t("laps", locale)}: {session.lapMarks.length}
+                  </Text>
+                </Pressable>
+              </Swipeable>
             ))
           )}
         </ScrollView>
-      </SafeAreaView>
+        </SafeAreaView>
+      </GestureHandlerRootView>
     );
   }
 
   return (
-    <SafeAreaView style={styles.screen}>
+    <GestureHandlerRootView style={styles.root}>
+      <SafeAreaView style={styles.screen}>
       <ExpoStatusBar style="light" />
 
       <View style={styles.headerRow}>
@@ -791,13 +1191,36 @@ export default function App() {
       </View>
 
       <View style={styles.timeRow}>
-        <Text style={styles.timeMain}>{time.minutes}</Text>
+        {time.hasHours && <Text style={styles.timeHours}>{time.hours}h</Text>}
+        <Text style={styles.timeMain}>
+          {time.hasHours ? `:${time.minutes}` : time.minutes}
+        </Text>
         <Text style={styles.timeAccent}>:{time.seconds}</Text>
         <Text style={styles.timeMs}>.{time.milliseconds}</Text>
       </View>
 
       <View style={styles.restCounterRow}>
         <Text style={styles.restCounterText}>{restTimeText}</Text>
+      </View>
+      <View style={styles.sessionNameRow}>
+        <Text style={styles.sessionNameInlineText}>{currentSessionNameText}</Text>
+        {canEndSession && (
+          <Pressable
+            accessibilityLabel={t("endSession", locale)}
+            onPress={() => {
+              void (async () => {
+                try {
+                  await handleEndSessionPress();
+                } catch (error) {
+                  console.error("Failed to end session", error);
+                }
+              })();
+            }}
+            style={styles.endSessionButton}
+          >
+            <Text style={styles.endSessionIcon}>{"\u25A0"}</Text>
+          </Pressable>
+        )}
       </View>
 
       <View style={styles.restPanel}>
@@ -811,11 +1234,7 @@ export default function App() {
             return (
               <Pressable
                 key={seconds}
-                onPress={() =>
-                  setSelectedRestSeconds((prev) =>
-                    prev === seconds ? null : seconds
-                  )
-                }
+                onPress={() => handleRestBadgePress(seconds)}
                 style={[
                   styles.restBadge,
                   isSelected && styles.restBadgeSelected
@@ -847,64 +1266,137 @@ export default function App() {
       </View>
 
       <View style={styles.dialWrap}>
-        <View style={styles.outerDial}>
-          {SECOND_LABELS.map((label) => {
-            const labelWidth = label.isQuarter ? 40 : 28;
-            const labelHeight = label.isQuarter ? 24 : 20;
-            const xBias = -2;
-            const yBias = -1;
+        <View style={[styles.outerDial, isAutoResting && styles.outerDialResting]}>
+          {isAutoResting && (
+            <View pointerEvents="none" style={styles.restDialLayer}>
+              <Svg width={DIAL_SIZE} height={DIAL_SIZE}>
+                <Circle
+                  cx={DIAL_CENTER}
+                  cy={DIAL_CENTER}
+                  r={DIAL_CENTER - DIAL_BORDER_WIDTH / 2}
+                  fill={DIAL_REST_COLOR}
+                  stroke={DIAL_REST_COLOR}
+                  strokeWidth={DIAL_BORDER_WIDTH}
+                />
+                {restSweepProgress >= 1 ? (
+                  <Circle
+                    cx={DIAL_CENTER}
+                    cy={DIAL_CENTER}
+                    r={DIAL_CENTER}
+                    fill={DIAL_BASE_COLOR}
+                  />
+                ) : (
+                  <>
+                    <Circle
+                      cx={DIAL_CENTER}
+                      cy={DIAL_CENTER}
+                      r={DIAL_CENTER}
+                      fill={DIAL_REST_COLOR}
+                    />
+                    {restSweepProgress > 0 && (
+                      <Path
+                        d={buildPieSlicePath(
+                          DIAL_CENTER,
+                          DIAL_CENTER,
+                          DIAL_CENTER,
+                          restRevealStartAngle,
+                          restRevealEndAngle
+                        )}
+                        fill={DIAL_BASE_COLOR}
+                      />
+                    )}
+                    {restSweepProgress > 0 && (
+                      <Path
+                        d={buildArcPath(
+                          DIAL_CENTER,
+                          DIAL_CENTER,
+                          DIAL_CENTER - DIAL_BORDER_WIDTH / 2,
+                          restRevealStartAngle,
+                          restRevealEndAngle
+                        )}
+                        stroke={DIAL_BORDER_COLOR}
+                        strokeWidth={DIAL_BORDER_WIDTH}
+                        strokeLinecap="butt"
+                        fill="none"
+                      />
+                    )}
+                  </>
+                )}
+              </Svg>
+            </View>
+          )}
 
-            return (
-              <View
-                key={label.value}
-                style={[
-                  styles.secondLabelSlot,
-                  {
-                    width: labelWidth,
-                    height: labelHeight,
-                    left: label.x - labelWidth / 2 + xBias,
-                    top: label.y - labelHeight / 2 + yBias
-                  }
-                ]}
-              >
-                <Text
+          {!isResting &&
+            SECOND_LABELS.map((label) => {
+              const labelWidth = label.isQuarter ? 40 : 28;
+              const labelHeight = label.isQuarter ? 24 : 20;
+              const xBias = -2;
+              const yBias = -1;
+
+              return (
+                <View
+                  key={label.value}
                   style={[
-                    styles.secondLabel,
-                    label.isQuarter && styles.secondLabelQuarter
+                    styles.secondLabelSlot,
+                    {
+                      width: labelWidth,
+                      height: labelHeight,
+                      left: label.x - labelWidth / 2 + xBias,
+                      top: label.y - labelHeight / 2 + yBias
+                    }
                   ]}
                 >
-                  {label.value}
-                </Text>
-              </View>
-            );
-          })}
+                  <Text
+                    style={[
+                      styles.secondLabel,
+                      label.isQuarter && styles.secondLabelQuarter
+                    ]}
+                  >
+                    {label.value}
+                  </Text>
+                </View>
+              );
+            })}
 
-          <View
-            pointerEvents="none"
-            style={[
-              styles.handLayer,
-              { transform: [{ rotate: `${handRotation}deg` }] }
-            ]}
-          >
-            <View style={styles.hand} />
+          <View pointerEvents="none" style={styles.handsSvgLayer}>
+            <Svg width={DIAL_SIZE} height={DIAL_SIZE}>
+              <Path
+                d={buildRadialLinePath(
+                  DIAL_CENTER,
+                  DIAL_CENTER,
+                  DIAL_CENTER - DIAL_BORDER_WIDTH / 2,
+                  -90 + handRotation
+                )}
+                stroke={ACCENT}
+                strokeWidth={3}
+                strokeLinecap="round"
+                fill="none"
+              />
+              {isAutoResting && (
+                <Path
+                  d={buildRadialLinePath(
+                    DIAL_CENTER,
+                    DIAL_CENTER,
+                    DIAL_CENTER - DIAL_BORDER_WIDTH / 2,
+                    restHandAngleSvg
+                  )}
+                  stroke="#2FBF71"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  fill="none"
+                />
+              )}
+            </Svg>
           </View>
 
           <Pressable
-            onPress={isAutoResting ? undefined : handleCenterAction}
+            onPress={showCenterControl ? handleCenterAction : undefined}
             style={styles.playButton}
           >
             {isAutoResting && (
-              <View
-                pointerEvents="none"
-                style={[
-                  styles.autoRestFill,
-                  {
-                    height: autoRestFillHeight
-                  }
-                ]}
-              />
+              <Text style={styles.restRemainingText}>{autoRestRemainingText}</Text>
             )}
-            {!isAutoResting &&
+            {showCenterControl &&
               (isRunning ? (
                 <View style={styles.pauseIconWrap}>
                   <View style={styles.pauseBar} />
@@ -918,45 +1410,62 @@ export default function App() {
       </View>
 
       <View style={styles.actionsRow}>
-        <Pressable
-          accessibilityLabel={t("markLap", locale)}
-          onPress={() => {
-            if (!isRunning) {
-              return;
-            }
-            setLapMarks((prev) => [...prev, elapsedMs]);
-          }}
-          style={styles.secondaryButton}
-        >
-          <Text style={styles.iconGlyph}>{"\u2691"}</Text>
-        </Pressable>
+        {isRunning && (
+          <Pressable
+            accessibilityLabel={t("markLap", locale)}
+            onPress={() => {
+              const nextLapMarks = [...lapMarksRef.current, elapsedMs];
+              lapMarksRef.current = nextLapMarks;
+              setLapMarks(nextLapMarks);
+              void persistCurrentSession();
+            }}
+            style={styles.secondaryButton}
+          >
+            <Text style={styles.iconGlyph}>{"\u2691"}</Text>
+          </Pressable>
+        )}
 
         <Pressable
           accessibilityLabel={t("reset", locale)}
           onPress={() => {
-            setIsRunning(false);
-            setElapsedMs(0);
-            setLapMarks([]);
-            setSessionBlocks([]);
-            setRestElapsedMs(0);
-            setRestMode("none");
-            setCurrentSessionStartedAtMs(null);
-            snapshotMsRef.current = 0;
-            startedAtRef.current = null;
-            restStartedAtRef.current = null;
-            activeBlockRef.current = null;
-            sessionBlocksRef.current = [];
+            Alert.alert(
+              t("confirmResetTitle", locale),
+              t("confirmResetMessage", locale),
+              [
+                {
+                  text: t("no", locale),
+                  style: "cancel"
+                },
+                {
+                  text: t("yes", locale),
+                  style: "destructive",
+                  onPress: () => {
+                    void (async () => {
+                      try {
+                        await resetCurrentSession();
+                      } catch (error) {
+                        console.error("Failed to reset current session", error);
+                      }
+                    })();
+                  }
+                }
+              ]
+            );
           }}
           style={styles.secondaryButton}
         >
           <Text style={styles.iconGlyph}>{"\u21BA"}</Text>
         </Pressable>
       </View>
-    </SafeAreaView>
+      </SafeAreaView>
+    </GestureHandlerRootView>
   );
 }
 
 const styles = StyleSheet.create({
+  root: {
+    flex: 1
+  },
   screen: {
     flex: 1,
     backgroundColor: "#191310",
@@ -1009,6 +1518,14 @@ const styles = StyleSheet.create({
     fontSize: 72,
     lineHeight: 78
   },
+  timeHours: {
+    color: "#E8E8E8",
+    fontSize: 42,
+    lineHeight: 56,
+    marginBottom: 8,
+    marginRight: 4,
+    fontWeight: "600"
+  },
   timeAccent: {
     color: ACCENT,
     fontSize: 100,
@@ -1028,6 +1545,33 @@ const styles = StyleSheet.create({
     color: "#8B837E",
     fontSize: 28,
     fontWeight: "500"
+  },
+  sessionNameRow: {
+    marginTop: 2,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8
+  },
+  sessionNameInlineText: {
+    color: "#A49A93",
+    fontSize: 14,
+    fontWeight: "500"
+  },
+  endSessionButton: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: "#6D2E28",
+    backgroundColor: "#3A1D1A",
+    alignItems: "center",
+    justifyContent: "center"
+  },
+  endSessionIcon: {
+    color: "#F0E9E6",
+    fontSize: 9,
+    lineHeight: 9
   },
   restPanel: {
     marginTop: 16,
@@ -1120,9 +1664,9 @@ const styles = StyleSheet.create({
     width: DIAL_SIZE,
     height: DIAL_SIZE,
     borderRadius: DIAL_CENTER,
-    backgroundColor: "#221916",
-    borderWidth: 3,
-    borderColor: "#2D221E",
+    backgroundColor: DIAL_BASE_COLOR,
+    borderWidth: DIAL_BORDER_WIDTH,
+    borderColor: DIAL_BORDER_COLOR,
     alignItems: "center",
     justifyContent: "center",
     shadowColor: "#000000",
@@ -1130,6 +1674,14 @@ const styles = StyleSheet.create({
     shadowRadius: 20,
     shadowOffset: { width: 0, height: 8 },
     elevation: 10
+  },
+  outerDialResting: {
+    borderColor: "transparent"
+  },
+  restDialLayer: {
+    ...StyleSheet.absoluteFillObject,
+    borderRadius: DIAL_CENTER,
+    overflow: "hidden"
   },
   secondLabelSlot: {
     position: "absolute",
@@ -1150,17 +1702,10 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: "700"
   },
-  handLayer: {
-    ...StyleSheet.absoluteFillObject
-  },
-  hand: {
-    position: "absolute",
-    left: DIAL_CENTER - 1.5,
-    top: 8,
-    width: 3,
-    height: DIAL_CENTER - 8,
-    borderRadius: 2,
-    backgroundColor: ACCENT
+  handsSvgLayer: {
+    ...StyleSheet.absoluteFillObject,
+    borderRadius: DIAL_CENTER,
+    overflow: "hidden"
   },
   playButton: {
     width: 120,
@@ -1173,18 +1718,16 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: "#3C2C26"
   },
-  autoRestFill: {
-    position: "absolute",
-    bottom: 0,
-    left: 0,
-    right: 0,
-    backgroundColor: "#2E8B57"
-  },
   playButtonIcon: {
     color: "#E5E3E2",
     fontSize: 34,
     fontWeight: "700",
     lineHeight: 34
+  },
+  restRemainingText: {
+    color: "#E5E3E2",
+    fontSize: 30,
+    fontWeight: "700"
   },
   pauseIconWrap: {
     width: 30,
@@ -1246,6 +1789,20 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "500"
   },
+  deleteSessionAction: {
+    marginLeft: 10,
+    marginBottom: 10,
+    width: 96,
+    borderRadius: 12,
+    backgroundColor: "#7E231C",
+    alignItems: "center",
+    justifyContent: "center"
+  },
+  deleteSessionActionText: {
+    color: "#F7EDEA",
+    fontSize: 14,
+    fontWeight: "700"
+  },
   chartCard: {
     marginTop: 6,
     paddingHorizontal: 14,
@@ -1263,6 +1820,68 @@ const styles = StyleSheet.create({
   chartBlock: {
     marginTop: 10,
     alignItems: "center"
+  },
+  timelineBarTrack: {
+    marginTop: 10,
+    height: 26,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: "#4A3A33",
+    overflow: "hidden",
+    flexDirection: "row",
+    backgroundColor: "#1C1512"
+  },
+  timelineSegment: {
+    height: "100%"
+  },
+  blocksList: {
+    marginTop: 10,
+    gap: 8
+  },
+  blockRowCard: {
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#3B302A",
+    backgroundColor: "#1F1714",
+    paddingHorizontal: 10,
+    paddingVertical: 8
+  },
+  blockLabel: {
+    color: "#C7BBB5",
+    fontSize: 12,
+    fontWeight: "700",
+    marginBottom: 6
+  },
+  blockNameInput: {
+    color: "#E8E1DC",
+    borderWidth: 1,
+    borderColor: "#4B3B34",
+    backgroundColor: "#261D19",
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    fontSize: 14
+  },
+  blockNameStatic: {
+    color: "#A79F9A",
+    fontSize: 14
+  },
+  blockDuration: {
+    marginTop: 6,
+    color: "#BFB4AE",
+    fontSize: 14,
+    fontWeight: "600"
+  },
+  lapsInFirstBlockWrap: {
+    marginTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: "#3F332D",
+    paddingTop: 6,
+    gap: 4
+  },
+  lapInBlockText: {
+    color: "#AFA59F",
+    fontSize: 12
   },
   legendList: {
     marginTop: 12,

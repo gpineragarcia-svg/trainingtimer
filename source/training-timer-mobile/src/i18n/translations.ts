@@ -12,8 +12,14 @@ export const translations = {
     current: "CURRENT",
     markLap: "Mark Lap",
     reset: "Reset",
+    endSession: "End session",
+    sessionNotStarted: "Training not started",
     confirmNewSessionTitle: "New session",
-    confirmNewSessionMessage: "Save current session before starting a new one?",
+    confirmNewSessionMessage: "Do you want to start a new training session?",
+    confirmResetTitle: "Reset session",
+    confirmResetMessage: "This will reset the full session. Continue?",
+    yes: "Yes",
+    no: "No",
     cancel: "Cancel",
     saveSession: "Save",
     discardSession: "Don't save",
@@ -25,6 +31,8 @@ export const translations = {
     sessionDetail: "Session detail",
     pieChartByLaps: "Pie chart by laps",
     pieChartByBlocks: "Training and rest chart",
+    timelineByBlocks: "Training/rest timeline",
+    sessionBlocks: "Session blocks",
     noChartData: "No chart data available",
     lap: "Lap",
     finalBlock: "Final block",
@@ -32,7 +40,11 @@ export const translations = {
     trainingSegment: "Training",
     restSegment: "Rest",
     trainingBetweenRests: "Training between rests",
-    noTrainingBlocks: "No training blocks available"
+    noTrainingBlocks: "No training blocks available",
+    trainingNamePlaceholder: "Training name",
+    delete: "Delete",
+    deleteSessionTitle: "Delete session",
+    deleteSessionMessage: "Do you want to delete this session?"
   },
   es: {
     appTitle: "Training Timer",
@@ -43,9 +55,15 @@ export const translations = {
     current: "ACTUAL",
     markLap: "Marcar vuelta",
     reset: "Reiniciar",
+    endSession: "Terminar sesion",
+    sessionNotStarted: "Entrenamiento no comenzado",
     confirmNewSessionTitle: "Nueva sesion",
-    confirmNewSessionMessage:
-      "Quieres guardar la sesion actual antes de empezar una nueva?",
+    confirmNewSessionMessage: "Quieres comenzar una nueva sesion de entrenamiento?",
+    confirmResetTitle: "Reiniciar sesion",
+    confirmResetMessage:
+      "Esto reiniciará toda la sesión de entrenamiento, ¿Quieres continuar?",
+    yes: "Si",
+    no: "No",
     cancel: "Cancelar",
     saveSession: "Guardar",
     discardSession: "No guardar",
@@ -57,6 +75,8 @@ export const translations = {
     sessionDetail: "Detalle sesion",
     pieChartByLaps: "Grafico de tartas por vueltas",
     pieChartByBlocks: "Grafico de entrenos y descansos",
+    timelineByBlocks: "Timeline de entreno/descanso",
+    sessionBlocks: "Bloques de sesion",
     noChartData: "No hay datos para mostrar el grafico",
     lap: "Vuelta",
     finalBlock: "Bloque final",
@@ -64,7 +84,11 @@ export const translations = {
     trainingSegment: "Entreno",
     restSegment: "Descanso",
     trainingBetweenRests: "Entreno entre descansos",
-    noTrainingBlocks: "No hay bloques de entreno"
+    noTrainingBlocks: "No hay bloques de entreno",
+    trainingNamePlaceholder: "Nombre del entreno",
+    delete: "Eliminar",
+    deleteSessionTitle: "Eliminar sesion",
+    deleteSessionMessage: "Quieres eliminar esta sesion?"
   }
 } as const;
 

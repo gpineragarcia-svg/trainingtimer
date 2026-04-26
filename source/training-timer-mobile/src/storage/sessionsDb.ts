@@ -12,6 +12,7 @@ export type PersistedSession = {
 
 export type PersistedSessionBlock = {
   type: "training" | "rest";
+  name?: string | null;
   startedAtMs: number;
   endedAtMs: number;
   durationMs: number;
@@ -35,12 +36,18 @@ type BlockRow = {
   session_id: string;
   block_index: number;
   block_type: "training" | "rest";
+  block_name: string | null;
   started_at_ms: number;
   ended_at_ms: number;
   duration_ms: number;
 };
 
+type SettingRow = {
+  setting_value: string;
+};
+
 const DATABASE_NAME = "trainingtimer.db";
+const SELECTED_REST_SECONDS_KEY = "selected_rest_seconds";
 let databasePromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
 async function getDatabase() {
@@ -76,12 +83,28 @@ export async function initializeSessionsStorage() {
       session_id TEXT NOT NULL,
       block_index INTEGER NOT NULL,
       block_type TEXT NOT NULL,
+      block_name TEXT,
       started_at_ms INTEGER NOT NULL,
       ended_at_ms INTEGER NOT NULL,
       duration_ms INTEGER NOT NULL,
       FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS app_settings (
+      setting_key TEXT PRIMARY KEY NOT NULL,
+      setting_value TEXT NOT NULL
+    );
   `);
+
+  const blockTableColumns = await db.getAllAsync<{ name: string }>(
+    "PRAGMA table_info(session_blocks)"
+  );
+  const hasBlockNameColumn = blockTableColumns.some(
+    (column) => column.name === "block_name"
+  );
+  if (!hasBlockNameColumn) {
+    await db.execAsync("ALTER TABLE session_blocks ADD COLUMN block_name TEXT");
+  }
 }
 
 export async function saveSession(session: PersistedSession) {
@@ -135,15 +158,17 @@ export async function saveSession(session: PersistedSession) {
             session_id,
             block_index,
             block_type,
+            block_name,
             started_at_ms,
             ended_at_ms,
             duration_ms
-          ) VALUES (?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
         `,
         [
           session.id,
           index,
           block.type,
+          block.name ?? null,
           block.startedAtMs,
           block.endedAtMs,
           block.durationMs
@@ -151,6 +176,11 @@ export async function saveSession(session: PersistedSession) {
       );
     }
   });
+}
+
+export async function deleteSession(sessionId: string) {
+  const db = await getDatabase();
+  await db.runAsync("DELETE FROM sessions WHERE id = ?", [sessionId]);
 }
 
 export async function listSessions(): Promise<PersistedSession[]> {
@@ -186,6 +216,7 @@ export async function listSessions(): Promise<PersistedSession[]> {
         session_id,
         block_index,
         block_type,
+        block_name,
         started_at_ms,
         ended_at_ms,
         duration_ms
@@ -206,6 +237,7 @@ export async function listSessions(): Promise<PersistedSession[]> {
     const current = blocksBySessionId.get(blockRow.session_id) ?? [];
     current.push({
       type: blockRow.block_type,
+      name: blockRow.block_name,
       startedAtMs: blockRow.started_at_ms,
       endedAtMs: blockRow.ended_at_ms,
       durationMs: blockRow.duration_ms
@@ -222,4 +254,58 @@ export async function listSessions(): Promise<PersistedSession[]> {
     lapMarks: lapMarksBySessionId.get(sessionRow.id) ?? [],
     blocks: blocksBySessionId.get(sessionRow.id) ?? []
   }));
+}
+
+export async function loadSelectedRestSeconds(): Promise<number | null | undefined> {
+  const db = await getDatabase();
+  const row = await db.getFirstAsync<SettingRow>(
+    `
+      SELECT setting_value
+      FROM app_settings
+      WHERE setting_key = ?
+    `,
+    [SELECTED_REST_SECONDS_KEY]
+  );
+
+  if (!row) {
+    return undefined;
+  }
+
+  if (row.setting_value === "none") {
+    return null;
+  }
+
+  const parsed = Number.parseInt(row.setting_value, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return undefined;
+  }
+
+  return parsed;
+}
+
+export async function saveSelectedRestSeconds(
+  selectedRestSeconds: number | null
+) {
+  const db = await getDatabase();
+  if (selectedRestSeconds === null) {
+    await db.runAsync(
+      `
+        INSERT OR REPLACE INTO app_settings (
+          setting_key,
+          setting_value
+        ) VALUES (?, ?)
+      `,
+      [SELECTED_REST_SECONDS_KEY, "none"]
+    );
+  } else {
+    await db.runAsync(
+      `
+        INSERT OR REPLACE INTO app_settings (
+          setting_key,
+          setting_value
+        ) VALUES (?, ?)
+      `,
+      [SELECTED_REST_SECONDS_KEY, `${selectedRestSeconds}`]
+    );
+  }
 }
