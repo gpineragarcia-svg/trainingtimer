@@ -1,0 +1,18 @@
+{
+  "expo": {
+    "name": "TrainingTimer",
+    "slug": "training-timer-mobile",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "android": {
+      "package": "com.gpineragarcia.trainingtimer",
+      "adaptiveIcon": {
+        "backgroundColor": "#171311"
+      }
+    }
+  }
+}
